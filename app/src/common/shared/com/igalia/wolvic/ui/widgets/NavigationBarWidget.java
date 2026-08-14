@@ -134,6 +134,10 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
     private TrackingProtectionStore mTrackingDelegate;
     private WidgetPlacement mBeforeFullscreenPlacement;
     private float mSavedCylinderDensity = 0.0f;
+    private boolean mBeamPlaybackStarted;
+    private boolean mBeamAutoEnteredCurrentPlayback;
+    private int mBeamExitGeneration;
+    private boolean mBeamExitInProgress;
     private Animation mAnimation;
     private ValueAnimator mMoveBarAnimator;
 
@@ -206,13 +210,17 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
             }
         };
         mVRVideoBackHandler = () -> {
-            exitVRVideo();
-            if (mAttachedWindow != null &&
-                    mViewModel.getAutoEnteredVRVideo().getValue().get()) {
-                mAttachedWindow.setIsFullScreen(false);
-            } else {
-                mAttachedWindow.reCenterFrontWindow();
+            if (mMediaControlsWidget == null
+                    || !mViewModel.getIsInVRVideo().getValue().get()) {
+                return;
             }
+            mMediaControlsWidget.setVisible(!mMediaControlsWidget.isVisible());
+            if (mMediaControlsWidget.isVisible()) {
+                mWidgetManager.recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_WIDGETS);
+            }
+            // Keep Beam's air-mouse pointer alive while the VR video remains active.
+            mWidgetManager.setControllersVisible(true);
+            closeFloatingMenus();
         };
 
         mWidgetManager.addUpdateListener(this);
@@ -711,6 +719,42 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
     }
 
     @Override
+    public void onMediaPlaybackChanged(@NonNull WindowWidget aWindow, boolean aPlaying) {
+        if (aPlaying && mBeamExitInProgress) {
+            // The old decoder can keep reporting playback until navigation owns
+            // its shutdown. Do not treat that tail as a new playback session.
+            mBeamPlaybackStarted = false;
+            return;
+        }
+        mBeamPlaybackStarted = aPlaying;
+        if (aPlaying) {
+            // A new playback invalidates any delayed browser recovery left by
+            // the previous video in this same tab/session.
+            mBeamExitGeneration++;
+            mBeamExitInProgress = false;
+        }
+        if (!aPlaying) {
+            mBeamAutoEnteredCurrentPlayback = false;
+        }
+    }
+
+    /** Called when Gecko has decoded a real video frame for the Beam bridge. */
+    public void onBeamVideoFrameReady(int width, int height) {
+        if (mBeamExitInProgress || !mBeamPlaybackStarted
+                || mBeamAutoEnteredCurrentPlayback || isInVRVideo()
+                || width <= 0 || height <= 0) {
+            return;
+        }
+        final Media activeVideo = getSession() != null ? getSession().getActiveVideo() : null;
+        if (activeVideo == null || !activeVideo.isPlaying()) {
+            return;
+        }
+        mBeamAutoEnteredCurrentPlayback = true;
+        enterActiveVideoForBeam(
+                VideoProjectionMenuWidget.VIDEO_PROJECTION_180_STEREO_LEFT_RIGHT);
+    }
+
+    @Override
     public void onKioskMode(WindowWidget aWindow, boolean isKioskMode) {
         mTrayViewModel.setShouldBeVisible(!isKioskMode);
         updateUI();
@@ -750,15 +794,19 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
             mProjectionMenu.setDelegate((projection)-> {
                 if (mViewModel.getIsInVRVideo().getValue().get()) {
                     if (projection == VIDEO_PROJECTION_NONE) {
-                        exitVRVideo();
-                        mAttachedWindow.reCenterFrontWindow();
+                        exitVRVideoToBrowser();
                     } else {
                         // Reproject while reproducing VRVideo
                         mWidgetManager.showVRVideo(mAttachedWindow.getHandle(), projection);
                     }
                     closeFloatingMenus();
                 } else {
-                    enterVRVideo(projection);
+                    // On Beam, returning from 2D must reconnect the decoder to
+                    // Wolvic's direct VR surface; the ordinary path samples the
+                    // black Gecko browser texture on this firmware.
+                    if (projection != VIDEO_PROJECTION_NONE) {
+                        enterActiveVideoForBeam(projection);
+                    }
                 }
             });
         }
@@ -953,7 +1001,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
             mMediaControlsWidget.setParentWidget(mAttachedWindow.getHandle());
             mMediaControlsWidget.getPlacement().visible = false;
             mWidgetManager.addWidget(mMediaControlsWidget);
-            mMediaControlsWidget.setBackHandler(mVRVideoBackHandler);
+            // The panel arrow is an explicit exit to the browser. Hardware Back
+            // still only toggles these controls through mVRVideoBackHandler.
+            mMediaControlsWidget.setBackHandler(this::exitVRVideoToBrowser);
             mMediaControlsWidget.setOnClickListener(v -> v.requestFocusFromTouch());
         }
         mMediaControlsWidget.setProjectionMenuWidget(mProjectionMenu);
@@ -965,6 +1015,32 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
         mWidgetManager.showVRVideo(mAttachedWindow.getHandle(), aProjection);
     }
 
+    /** Enter immersive playback using the active Beam video surface. */
+    public void enterActiveVideoForBeam(
+            @VideoProjectionMenuWidget.VideoProjectionFlags int aProjection) {
+        if (mAttachedWindow == null || getSession() == null
+                || getSession().getActiveVideo() == null) {
+            return;
+        }
+        if (!mAttachedWindow.isFullScreen()) {
+            mAttachedWindow.setIsFullScreen(true);
+        }
+        if (!mAttachedWindow.enableBeamDirectVideoSurface()) {
+            return;
+        }
+        postDelayed(() -> {
+            if (mViewModel.getIsInVRVideo().getValue().get()) {
+                mProjectionMenu.setSelectedProjection(aProjection);
+                mWidgetManager.showVRVideo(mAttachedWindow.getHandle(), aProjection);
+            } else {
+                enterVRVideo(aProjection);
+            }
+            // Beam uses its controller as an air mouse. Keep its pointer available
+            // so the media timeline and projection selector remain interactive.
+            mWidgetManager.setControllersVisible(true);
+        }, 200);
+    }
+
     private void exitVRVideo() {
         if (!mViewModel.getIsInVRVideo().getValue().get()) {
             return;
@@ -972,6 +1048,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
         if (mFullScreenMedia != null) {
             mFullScreenMedia.setResizeDelegate(null);
         }
+        mAttachedWindow.disableBeamDirectVideoSurface();
         mViewModel.setIsInVRVideo(false);
         mWidgetManager.popBackHandler(mVRVideoBackHandler);
         mWidgetManager.hideVRVideo();
@@ -996,6 +1073,42 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
         mWidgetManager.recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
     }
 
+    /** Stop the current stream and safely return from Beam VR video to the browser. */
+    private void exitVRVideoToBrowser() {
+        if (mBeamExitInProgress) {
+            return;
+        }
+        mBeamExitInProgress = true;
+        final int exitGeneration = ++mBeamExitGeneration;
+        final Session exitingSession = getSession();
+        // Do not call Media.stop() here. On Beam's Rockchip HEVC path Gecko
+        // destroys the decoder asynchronously and reproducibly crashes libxul
+        // shortly afterwards. The document reload below owns decoder shutdown.
+        mBeamPlaybackStarted = false;
+        mBeamAutoEnteredCurrentPlayback = false;
+        // Restoring Gecko's surface while its decoder is active is another
+        // reproducible libxul race. Restore only Java-side dimensions; the
+        // delayed document reload reconnects Gecko to the browser surface.
+        mAttachedWindow.disableBeamDirectVideoSurface(false);
+        exitVRVideo();
+        // Gecko leaves the HTML player black after its decoder surface has been
+        // redirected to Beam. Do not call setIsFullScreen(false) here: on Beam
+        // that races libxul even after the decoder surface has been restored.
+        // Reloading the document safely clears fullscreen as part of navigation.
+        postDelayed(() -> {
+            if (exitGeneration == mBeamExitGeneration
+                    && exitingSession != null
+                    && getSession() == exitingSession
+                    && !mBeamPlaybackStarted
+                    && !isInVRVideo()) {
+                exitingSession.reload();
+            }
+            if (exitGeneration == mBeamExitGeneration) {
+                mBeamExitInProgress = false;
+            }
+        }, 3000);
+    }
+
     private void setResizePreset(float aMultiplier) {
         final float aspect = (float) mAttachedWindow.getWindowWidth() / (float) mAttachedWindow.getWindowHeight();
         mAttachedWindow.resizeByMultiplier(aspect, aMultiplier);
@@ -1006,6 +1119,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
     }
 
     private void closeFloatingMenus() {
+        if (mMediaControlsWidget != null) {
+            mMediaControlsWidget.dismissDetachedTooltips();
+        }
         if (mProjectionMenu != null) {
             mProjectionMenu.hide(KEEP_WIDGET);
         }

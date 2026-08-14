@@ -401,6 +401,12 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
             this.show(REQUEST_FOCUS);
 
         } else {
+            mBinding.bookmarksButton.dismissTooltip();
+            mBinding.downloadsButton.dismissTooltip();
+            mBinding.privateButton.dismissTooltip();
+            mBinding.settingsButton.dismissTooltip();
+            mBinding.tabsButton.dismissTooltip();
+            mBinding.addwindowButton.dismissTooltip();
             this.hide(UIWidget.KEEP_WIDGET);
         }
 

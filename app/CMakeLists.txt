@@ -57,6 +57,7 @@ target_sources(
     PUBLIC
     ${CMAKE_SOURCE_DIR}/src/noapi/cpp/native-lib.cpp
     ${CMAKE_SOURCE_DIR}/src/noapi/cpp/DeviceDelegateNoAPI.cpp
+    ${CMAKE_SOURCE_DIR}/src/noapi/cpp/XrealHeadTracker.cpp
     )
 elseif(VISIONGLASS)
 target_sources(
@@ -154,6 +155,10 @@ find_library( # Sets the name of the path variable.
               android-lib
               android )
 
+find_library( # Used for runtime loading of the optional XREAL tracking API.
+              dl-lib
+              dl )
+
 add_library(ovrplatform-lib SHARED IMPORTED)
 set_target_properties(ovrplatform-lib PROPERTIES IMPORTED_LOCATION
                       ${CMAKE_SOURCE_DIR}/../third_party/OVRPlatformSDK/Android/libs/${ANDROID_ABI}/libovrplatformloader.so )
@@ -203,6 +208,7 @@ target_link_libraries( # Specifies the target library.
                        # included in the NDK.
                        ${log-lib}
                        ${android-lib}
+                       ${dl-lib}
                        EGL
                        GLESv3
                       )

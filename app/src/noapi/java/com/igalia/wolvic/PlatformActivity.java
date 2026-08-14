@@ -31,6 +31,23 @@ import javax.microedition.khronos.opengles.GL10;
 public class PlatformActivity extends ComponentActivity {
     static String LOGTAG = SystemUtils.createLogtag(PlatformActivity.class);
     static final float ROTATION = 0.098174770424681f;
+    private static final boolean XREAL_TRACKING_LIBRARY_LOADED = loadXrealTrackingLibrary();
+
+    private static boolean loadXrealTrackingLibrary() {
+        try {
+            // Loading through Android (instead of native dlopen) invokes the
+            // library's JNI_OnLoad and initializes its internal fbjni state.
+            System.loadLibrary("nr_api");
+            return true;
+        } catch (UnsatisfiedLinkError | SecurityException error) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("unused")
+    public boolean isXrealTrackingLibraryLoaded() {
+        return XREAL_TRACKING_LIBRARY_LOADED;
+    }
 
     @SuppressWarnings("unused")
     public static boolean filterPermission(final String aPermission) {

@@ -25,6 +25,7 @@ public class MediaSeekBar extends LinearLayout implements SeekBar.OnSeekBarChang
     private double mCurrentTime;
     private double mBuffered;
     private boolean mTouching;
+    private boolean mControlsEnabled = true;
     private boolean mSeekable = true;
     private Delegate mDelegate;
     private Handler mHandler;
@@ -125,12 +126,13 @@ public class MediaSeekBar extends LinearLayout implements SeekBar.OnSeekBarChang
         if (mDuration > 0 && mSeekable) {
             updateProgress();
             updateBufferedProgress();
-            mSeekBar.setEnabled(true);
         }
+        updateEnabledState();
     }
 
     public void setSeekable(boolean aSeekable) {
         if (mSeekable == aSeekable) {
+            updateEnabledState();
             return;
         }
         mSeekable = aSeekable;
@@ -147,16 +149,23 @@ public class MediaSeekBar extends LinearLayout implements SeekBar.OnSeekBarChang
 
         mRightText.setVisibility(mSeekable ? View.VISIBLE : View.GONE);
         mSeekBar.getThumb().mutate().setAlpha(mSeekable ? 255 : 0);
-        mSeekBar.setEnabled(mSeekable && mDuration > 0);
+        updateEnabledState();
         mLiveIcon.setVisibility(aSeekable ? View.GONE : View.VISIBLE);
     }
 
+    @Override
     public void setEnabled(boolean aEnabled) {
-        setSeekable(aEnabled && mSeekable);
+        super.setEnabled(aEnabled);
+        mControlsEnabled = aEnabled;
+        updateEnabledState();
         if (!aEnabled) {
             mLeftText.setText("");
             mLiveIcon.setVisibility(View.GONE);
         }
+    }
+
+    private void updateEnabledState() {
+        mSeekBar.setEnabled(mControlsEnabled && mSeekable && mDuration > 0);
     }
 
     public void setBuffered(double aBuffered) {

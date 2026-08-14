@@ -60,6 +60,7 @@ public class UIButton extends AppCompatImageButton implements CustomUIButton {
     private boolean mIsNotification;
     private ClipDrawable mClipDrawable;
     private int mClipColor;
+    private boolean mSuppressTooltipUntilHoverExit;
 
     public UIButton(Context context, AttributeSet attrs) {
         this(context, attrs, R.attr.imageButtonStyle);
@@ -110,17 +111,24 @@ public class UIButton extends AppCompatImageButton implements CustomUIButton {
         // Android >8 doesn't perform a click when long clicking in ImageViews even if long click is disabled
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             setLongClickable(false);
-            setOnTouchListener((v, event) -> {
-                if (event.getAction() == MotionEvent.ACTION_UP) {
+        }
+        setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_UP) {
+                // Beam's air-mouse can keep a clicked view hovered indefinitely.
+                // A click must dismiss its detached tooltip and prevent it from
+                // reopening until the pointer genuinely leaves the button.
+                mSuppressTooltipUntilHoverExit = true;
+                dismissTooltip();
+                setHovered(false);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     long time = event.getEventTime() - event.getDownTime();
                     if (!v.isLongClickable() && time > ViewConfiguration.getLongPressTimeout()) {
                         performClick();
                     }
                 }
-
-                return false;
-            });
-        }
+            }
+            return false;
+        });
     }
 
     @Nullable
@@ -163,9 +171,12 @@ public class UIButton extends AppCompatImageButton implements CustomUIButton {
     public boolean onHoverEvent(MotionEvent event) {
         if (getTooltipText() != null) {
             if (event.getAction() == MotionEvent.ACTION_HOVER_ENTER) {
-                postDelayed(mShowTooltipRunnable, mTooltipDelay);
+                if (!mSuppressTooltipUntilHoverExit) {
+                    postDelayed(mShowTooltipRunnable, mTooltipDelay);
+                }
 
             } else if (event.getAction() == MotionEvent.ACTION_HOVER_EXIT) {
+                mSuppressTooltipUntilHoverExit = false;
                 removeCallbacks(mShowTooltipRunnable);
                 post(mHideTooltipRunnable);
             }
@@ -349,6 +360,15 @@ public class UIButton extends AppCompatImageButton implements CustomUIButton {
             }
         }
     };
+
+    /** Immediately remove this button's detached tooltip widget. */
+    public void dismissTooltip() {
+        removeCallbacks(mShowTooltipRunnable);
+        removeCallbacks(mHideTooltipRunnable);
+        if (mTooltipView != null) {
+            mTooltipView.hide(UIWidget.REMOVE_WIDGET);
+        }
+    }
 
     public void setLayoutWidth(@NonNull @Dimension float dimen) {
         ViewGroup.LayoutParams params = getLayoutParams();

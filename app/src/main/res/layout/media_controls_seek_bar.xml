@@ -23,10 +23,10 @@
     <SeekBar
         android:id="@+id/mediaSeekBar"
         android:layout_width="match_parent"
-        android:layout_height="10dp"
+        android:layout_height="match_parent"
         android:layout_gravity="center_vertical"
-        android:paddingTop="2dp"
-        android:paddingBottom="2dp"
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp"
         android:paddingLeft="5dp"
         android:paddingRight="5dp"
         android:max="1000"

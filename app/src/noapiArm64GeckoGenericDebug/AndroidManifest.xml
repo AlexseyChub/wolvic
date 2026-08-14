@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- The shared debug manifest adds a direct launcher intent to the
+             browser. Remove it for XREAL Beam so USB permission cannot be
+             bypassed; BeamUsbPermissionActivity remains the sole launcher. -->
+        <activity android:name=".VRBrowserActivity">
+            <intent-filter tools:node="removeAll" />
+        </activity>
+    </application>
+</manifest>

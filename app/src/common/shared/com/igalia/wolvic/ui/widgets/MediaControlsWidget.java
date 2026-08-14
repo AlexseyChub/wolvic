@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -40,6 +41,32 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
     private Handler mVolumeCtrlHandler = new Handler(Looper.getMainLooper());
     private boolean mHideVolumeSlider = false;
     private Runnable mVolumeCtrlRunnable;
+    private double mEstimatedTime;
+    private long mLastEstimateTick;
+    private final Runnable mPositionTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (mMedia == null) {
+                return;
+            }
+            final long now = SystemClock.elapsedRealtime();
+            if (mLastEstimateTick == 0) {
+                mLastEstimateTick = now;
+            }
+            if (mMedia.isPlaying()) {
+                mEstimatedTime += (now - mLastEstimateTick) / 1000.0;
+            }
+            mLastEstimateTick = now;
+            final double duration = mMedia.getDuration();
+            if (duration > 0) {
+                mEstimatedTime = Math.min(mEstimatedTime, duration);
+                mBinding.mediaControlSeekBar.setDuration(duration);
+            }
+            mBinding.mediaControlSeekBar.setSeekable(isCurrentMediaSeekable());
+            mBinding.mediaControlSeekBar.setCurrentTime(mEstimatedTime);
+            postDelayed(this, 250);
+        }
+    };
 
     public MediaControlsWidget(Context aContext) {
         super(aContext);
@@ -95,6 +122,7 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
         mBinding.mediaSeekForwardButton.setOnClickListener(v -> seekForward());
 
         mBinding.mediaProjectionButton.setOnClickListener(v -> {
+            mBinding.mediaProjectionButton.dismissTooltip();
             WidgetPlacement placement = mProjectionMenu.getPlacement();
             placement.parentHandle = this.getHandle();
             placement.worldWidth = 0.5f;
@@ -146,6 +174,8 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
             @Override
             public void onSeek(double aTargetTime) {
                 mMedia.seek(aTargetTime);
+                mEstimatedTime = aTargetTime;
+                mLastEstimateTick = SystemClock.elapsedRealtime();
             }
 
             @Override
@@ -267,6 +297,7 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
             t = Math.min(mMedia.getDuration(), t);
         }
         mMedia.seek(t);
+        mEstimatedTime = t;
         mBinding.mediaSeekForwardButton.requestFocusFromTouch();
     }
 
@@ -274,8 +305,23 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
         if (mMedia == null) {
             return;
         }
-        mMedia.seek(Math.max(0, mMedia.getCurrentTime() - 10.0f));
+        final double target = Math.max(0, mEstimatedTime - 10.0f);
+        mMedia.seek(target);
+        mEstimatedTime = target;
         mBinding.mediaSeekBackwardButton.requestFocusFromTouch();
+    }
+
+    private boolean isCurrentMediaSeekable() {
+        if (mMedia == null) {
+            return false;
+        }
+
+        // Gecko may omit SEEK_TO for a directly opened MP4 even though it
+        // reports a finite duration and seekTo() works. Treat finite media as
+        // seekable so the VR controls do not incorrectly label it as LIVE.
+        final double duration = mMedia.getDuration();
+        return mMedia.canSeek()
+                || (duration > 0 && !Double.isInfinite(duration) && !Double.isNaN(duration));
     }
 
     @Override
@@ -333,8 +379,13 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
         mBackHandler = aRunnable;
     }
 
+    public void dismissDetachedTooltips() {
+        mBinding.mediaProjectionButton.dismissTooltip();
+    }
+
     @Override
     public void releaseWidget() {
+        removeCallbacks(mPositionTicker);
         super.releaseWidget();
     }
 
@@ -358,10 +409,29 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
         }
 
         mBinding.mediaControlSeekBar.setCurrentTime(mMedia.getCurrentTime());
+        mEstimatedTime = mMedia.getCurrentTime();
+        mLastEstimateTick = SystemClock.elapsedRealtime();
+        mBinding.mediaControlSeekBar.setDuration(mMedia.getDuration());
         mBinding.setPlaying(mMedia.isPlaying());
-        mBinding.mediaControlSeekBar.setSeekable(mMedia.canSeek());
+        mBinding.mediaControlSeekBar.setSeekable(isCurrentMediaSeekable());
+
+        // Some Gecko media sessions publish their finite duration shortly after
+        // the controls are attached. Refresh without requiring an initial seek.
+        postDelayed(this::refreshSeekBarState, 250);
+        postDelayed(this::refreshSeekBarState, 1000);
+        removeCallbacks(mPositionTicker);
+        post(mPositionTicker);
 
         mMedia.addMediaListener(this);
+    }
+
+    private void refreshSeekBarState() {
+        if (mMedia == null) {
+            return;
+        }
+        mBinding.mediaControlSeekBar.setDuration(mMedia.getDuration());
+        mBinding.mediaControlSeekBar.setCurrentTime(mMedia.getCurrentTime());
+        mBinding.mediaControlSeekBar.setSeekable(isCurrentMediaSeekable());
     }
 
     public void setProjectionSelectorEnabled(boolean aEnabled) {
@@ -393,7 +463,7 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
 
     @Override
     public void onFeatures(@NonNull WSession session, @NonNull WMediaSession mediaSession, long features) {
-        mBinding.mediaControlSeekBar.setSeekable(mMedia.canSeek());
+        mBinding.mediaControlSeekBar.setSeekable(isCurrentMediaSeekable());
     }
 
     @Override
@@ -413,6 +483,9 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
 
     @Override
     public void onPositionState(@NonNull WSession session, @NonNull WMediaSession mediaSession, @NonNull WMediaSession.PositionState state) {
+        mEstimatedTime = state.position;
+        mLastEstimateTick = SystemClock.elapsedRealtime();
+        mBinding.mediaControlSeekBar.setSeekable(isCurrentMediaSeekable());
         mBinding.mediaControlSeekBar.setDuration(mMedia.getDuration());
         mBinding.mediaControlSeekBar.setCurrentTime(state.position);
     }

@@ -6,6 +6,7 @@
 #include "DeviceDelegateNoAPI.h"
 #include "ElbowModel.h"
 #include "GestureDelegate.h"
+#include "XrealHeadTracker.h"
 
 #include "vrb/CameraSimple.h"
 #include "vrb/Color.h"
@@ -23,10 +24,13 @@ namespace {
 
 const char* kSetRenderModeName = "setRenderMode";
 const char* kSetRenderModeSignature = "(I)V";
+const char* kIsXrealTrackingLibraryLoadedName = "isXrealTrackingLibraryLoaded";
+const char* kIsXrealTrackingLibraryLoadedSignature = "()Z";
 JNIEnv* sEnv;
 jclass sBrowserClass;
 jobject sActivity;
 jmethodID sSetRenderMode;
+jmethodID sIsXrealTrackingLibraryLoaded;
 
 }
 
@@ -49,7 +53,9 @@ struct DeviceDelegateNoAPI::State {
   float pitch;
   vrb::Matrix headingMatrix;
   vrb::Matrix pitchMatrix;
+  vrb::Matrix trackedHeadMatrix;
   vrb::Vector position;
+  std::unique_ptr<XrealHeadTracker> headTracker;
   bool clicked;
   GLsizei glWidth, glHeight;
   float near, far;
@@ -59,7 +65,9 @@ struct DeviceDelegateNoAPI::State {
       , pitch(0.0f)
       , headingMatrix(vrb::Matrix::Identity())
       , pitchMatrix(vrb::Matrix::Identity())
+      , trackedHeadMatrix(vrb::Matrix::Identity())
       , position(GetHomePosition())
+      , headTracker(std::make_unique<XrealHeadTracker>())
       , clicked(false)
       , glWidth(0)
       , glHeight(0)
@@ -79,6 +87,9 @@ struct DeviceDelegateNoAPI::State {
   }
 
   void Shutdown() {
+    if (headTracker) {
+      headTracker->Shutdown();
+    }
   }
 
   void UpdateDisplay() {
@@ -213,11 +224,22 @@ DeviceDelegateNoAPI::GetControllerModelName(const int32_t) const {
 
 void
 DeviceDelegateNoAPI::ProcessEvents() {
-  m.camera->SetTransform(m.headingMatrix.PostMultiply(m.pitchMatrix).Translate(m.position));
+  vrb::Matrix pose;
+  if (m.headTracker && m.headTracker->GetPose(pose)) {
+    m.trackedHeadMatrix = pose;
+  }
+  m.camera->SetTransform(m.trackedHeadMatrix
+                             .PostMultiply(m.headingMatrix)
+                             .PostMultiply(m.pitchMatrix)
+                             .Translate(m.position));
 }
 
 void
 DeviceDelegateNoAPI::StartFrame(const FramePrediction aPrediction) {
+  // Unlike the Oculus and OpenXR render loops, the generic NoAPI loop does
+  // not call DeviceDelegate::ProcessEvents. Poll XREAL's IMU pose here so the
+  // head transform is refreshed once per rendered frame.
+  ProcessEvents();
   VRB_GL_CHECK(glClearColor(m.clearColor.Red(), m.clearColor.Green(), m.clearColor.Blue(), m.clearColor.Alpha()));
   VRB_GL_CHECK(glEnable(GL_DEPTH_TEST));
   VRB_GL_CHECK(glEnable(GL_CULL_FACE));
@@ -260,7 +282,7 @@ DeviceDelegateNoAPI::EndFrame(const FrameEndMode aMode) {
 
 void
 DeviceDelegateNoAPI::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
-  if (aEnv == sEnv) {
+  if (aEnv == sEnv && sActivity) {
     return;
   }
   sEnv = aEnv;
@@ -274,10 +296,23 @@ DeviceDelegateNoAPI::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
   }
 
   sSetRenderMode = FindJNIMethodID(sEnv, sBrowserClass, kSetRenderModeName, kSetRenderModeSignature);
+  sIsXrealTrackingLibraryLoaded = FindJNIMethodID(sEnv, sBrowserClass,
+                                                  kIsXrealTrackingLibraryLoadedName,
+                                                  kIsXrealTrackingLibraryLoadedSignature);
+  const bool xrealLibraryLoaded =
+      ValidateMethodID(sEnv, sActivity, sIsXrealTrackingLibraryLoaded, __FUNCTION__) &&
+      sEnv->CallBooleanMethod(sActivity, sIsXrealTrackingLibraryLoaded);
+  CheckJNIException(sEnv, __FUNCTION__);
+  if (m.headTracker && xrealLibraryLoaded) {
+    m.headTracker->Initialize(sEnv, sActivity);
+  }
 }
 
 void
 DeviceDelegateNoAPI::ShutdownJava() {
+  if (m.headTracker) {
+    m.headTracker->Shutdown();
+  }
   if (!sEnv) {
     return;
   }
@@ -288,6 +323,8 @@ DeviceDelegateNoAPI::ShutdownJava() {
 
   sBrowserClass = nullptr;
   sSetRenderMode = nullptr;
+  sIsXrealTrackingLibraryLoaded = nullptr;
+  sEnv = nullptr;
 }
 
 void
@@ -301,12 +338,16 @@ DeviceDelegateNoAPI::SetViewport(const int aWidth, const int aHeight) {
 
 void
 DeviceDelegateNoAPI::Pause() {
-
+  if (m.headTracker) {
+    m.headTracker->Pause();
+  }
 }
 
 void
 DeviceDelegateNoAPI::Resume() {
-
+  if (m.headTracker) {
+    m.headTracker->Resume();
+  }
 }
 
 void

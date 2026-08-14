@@ -128,6 +128,9 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
     private Surface mSurface;
     private int mSurfaceWidth;
     private int mSurfaceHeight;
+    private int mBeamOriginalSurfaceWidth;
+    private int mBeamOriginalSurfaceHeight;
+    private boolean mBeamDirectVideoEnabled;
     private int mWidth;
     private int mHeight;
     private int mHandle;
@@ -181,6 +184,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
         default void onSessionChanged(@NonNull Session aOldSession, @NonNull Session aSession) {}
         default void onContentFullScreen(@NonNull WindowWidget aWindow, boolean aFullScreen) {}
         default void onMediaFullScreen(@NonNull final WMediaSession mediaSession, boolean aFullScreen) {}
+        default void onMediaPlaybackChanged(@NonNull WindowWidget aWindow, boolean aPlaying) {}
         default void onIsWindowFullscreenChanged(boolean aFullScreen) {}
         default void onVideoAvailabilityChanged(@NonNull WindowWidget aWindow) {}
         default void onKioskMode(WindowWidget aWindow, boolean isKioskMode) {}
@@ -902,6 +906,67 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
             mSession.surfaceChanged(mSurface, mBorderWidth, mBorderWidth, mSurfaceWidth - mBorderWidth * 2, mSurfaceHeight - mBorderWidth * 2);
             mSession.updateLastUse();
         }
+    }
+
+    /** Hand the window's native SurfaceTexture directly to the Beam video bridge. */
+    public boolean enableBeamDirectVideoSurface() {
+        if (mSession == null || mSurface == null) {
+            return false;
+        }
+        mSession.surfaceDestroyed();
+        mBeamOriginalSurfaceWidth = mSurfaceWidth;
+        mBeamOriginalSurfaceHeight = mSurfaceHeight;
+        final int sourceWidth = com.igalia.wolvic.BeamVideoTargetProvider.getVideoWidth();
+        final int sourceHeight = com.igalia.wolvic.BeamVideoTargetProvider.getVideoHeight();
+        // Wolvic's Beam VR texture is about 1520x855. Copying a 2160/2880-wide
+        // decoder frame into a larger intermediate buffer only wastes fill rate
+        // and causes A/V stutter. Preserve aspect ratio and cap the RGB target to
+        // the useful texture resolution.
+        final float beamScale = sourceWidth > 0 && sourceHeight > 0
+                ? Math.min(1.0f, Math.min(1536.0f / sourceWidth, 1024.0f / sourceHeight))
+                : 1.0f;
+        final int targetWidth = sourceWidth > 0
+                ? Math.max(2, (((int) (sourceWidth * beamScale)) / 2) * 2) : 0;
+        final int targetHeight = sourceHeight > 0
+                ? Math.max(2, (((int) (sourceHeight * beamScale)) / 2) * 2) : 0;
+        if (mTexture != null && targetWidth > 0 && targetHeight > 0) {
+            mTexture.setDefaultBufferSize(targetWidth, targetHeight);
+            mSurfaceWidth = targetWidth;
+            mSurfaceHeight = targetHeight;
+        }
+        com.igalia.wolvic.BeamVideoTarget.setSurface(mSurface);
+        mBeamDirectVideoEnabled = true;
+        return true;
+    }
+
+    /** Return the window SurfaceTexture to Gecko after direct Beam video rendering. */
+    public void disableBeamDirectVideoSurface() {
+        disableBeamDirectVideoSurface(true);
+    }
+
+    /**
+     * Return the window SurfaceTexture after direct Beam video rendering.
+     * Explicit media shutdown must not notify Gecko while its decoder is being
+     * destroyed; the following page reload will reconnect the surface safely.
+     */
+    public void disableBeamDirectVideoSurface(boolean aNotifyGecko) {
+        if (!mBeamDirectVideoEnabled) {
+            return;
+        }
+        com.igalia.wolvic.BeamVideoTarget.clearSurface(mSurface);
+        mBeamDirectVideoEnabled = false;
+        postDelayed(() -> {
+            if (mTexture != null && mBeamOriginalSurfaceWidth > 0
+                    && mBeamOriginalSurfaceHeight > 0) {
+                mTexture.setDefaultBufferSize(
+                        mBeamOriginalSurfaceWidth, mBeamOriginalSurfaceHeight);
+                mSurfaceWidth = mBeamOriginalSurfaceWidth;
+                mSurfaceHeight = mBeamOriginalSurfaceHeight;
+            }
+            if (aNotifyGecko) {
+                callSurfaceChanged();
+            }
+        }, 250);
     }
 
     @Override
@@ -2059,18 +2124,24 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
        public void onPlay(@NonNull @NotNull WSession session, @NonNull @NotNull WMediaSession mediaSession) {
            mViewModel.setIsMediaAvailable(true);
            mViewModel.setIsMediaPlaying(true);
+           for (WindowListener listener: mListeners)
+               listener.onMediaPlaybackChanged(WindowWidget.this, true);
        }
 
        @Override
        public void onPause(@NonNull @NotNull WSession session, @NonNull @NotNull WMediaSession mediaSession) {
            mViewModel.setIsMediaAvailable(true);
            mViewModel.setIsMediaPlaying(false);
+           for (WindowListener listener: mListeners)
+               listener.onMediaPlaybackChanged(WindowWidget.this, false);
        }
 
        @Override
        public void onStop(@NonNull @NotNull WSession session, @NonNull @NotNull WMediaSession mediaSession) {
            mViewModel.setIsMediaAvailable(true);
            mViewModel.setIsMediaPlaying(false);
+           for (WindowListener listener: mListeners)
+               listener.onMediaPlaybackChanged(WindowWidget.this, false);
        }
 
        @Override

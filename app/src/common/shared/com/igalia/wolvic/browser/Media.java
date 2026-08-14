@@ -124,6 +124,12 @@ public class Media implements WMediaSession.Delegate {
         }
     }
 
+    public void stop() {
+        if (mMediaSession != null) {
+            mMediaSession.stop();
+        }
+    }
+
     public void setVolume(double aVolume) {
         // TODO: mMediaSession doesn't seem to have a way to set volume. Should we change system volume instead?
     }

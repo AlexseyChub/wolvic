@@ -102,6 +102,20 @@ def isWebKitAvailable = {
     return false
 }
 
+def getBeamGeckoViewAar = { ->
+    if (gradle.hasProperty("userProperties.beamGeckoViewAar")) {
+        return gradle."userProperties.beamGeckoViewAar"
+    }
+    return ""
+}
+
+def getXrealSdkDir = { ->
+    if (gradle.hasProperty("userProperties.xrealSdkDir")) {
+        return gradle."userProperties.xrealSdkDir"
+    }
+    return ""
+}
+
 // Version names for Gecko and Chromium releases.
 def GECKO_VERSION_NAME = '2.0'
 def CHROMIUM_VERSION_NAME = '1.4'
@@ -523,9 +537,13 @@ android {
         }
 
         noapi {
-            java.srcDirs = [
-                    'src/noapi/java'
-            ]
+            java.srcDirs = ['src/noapi/java']
+            if (!getXrealSdkDir().isEmpty()) {
+                // The optional XREAL runtime is supplied locally and is not
+                // distributed with Wolvic.
+                java.srcDir "${getXrealSdkDir()}/java"
+                jniLibs.srcDir "${getXrealSdkDir()}/jniLibs"
+            }
         }
 
         visionglass {
@@ -732,8 +750,15 @@ dependencies {
 
     // gecko
     def branch = "nightly" // "release", "nightly" or "beta"
-    geckoImplementation libs.geckoview."${branch}".x64
-    geckoImplementation libs.geckoview."${branch}".arm64
+    if (!getBeamGeckoViewAar().isEmpty()) {
+        // Optional locally patched GeckoView used by the Beam video bridge.
+        geckoImplementation files(getBeamGeckoViewAar())
+        // A local AAR has no POM from which Gradle can obtain this dependency.
+        geckoImplementation 'org.yaml:snakeyaml:2.2'
+    } else {
+        geckoImplementation libs.geckoview."${branch}".x64
+        geckoImplementation libs.geckoview."${branch}".arm64
+    }
     configurations.all {
          resolutionStrategy.capabilitiesResolution.withCapability('org.mozilla.geckoview:geckoview') {
             def abi = getName().toLowerCase().contains('x64') ? 'x86_64' : 'arm64'
@@ -829,6 +854,10 @@ android.applicationVariants.configureEach { variant ->
     // Append "Dev" to the app name for debug builds. We do it by directly modifying the resource
     // value so that this is visible from inside the app.
     if (variant.buildType.name == "debug") {
-        variant.resValue "string", "app_name", variant.mergedFlavor.resValues.get("string/app_name").value + " (Dev)"
+        def devAppName = variant.mergedFlavor.resValues.get("string/app_name").value + " (Dev)"
+        if (platform == "noapi" && getDevApplicationIdSuffix() == "dev") {
+            devAppName = "Wolvic for XREAL"
+        }
+        variant.resValue "string", "app_name", devAppName
     }
 }

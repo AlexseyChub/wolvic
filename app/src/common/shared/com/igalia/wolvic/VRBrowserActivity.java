@@ -103,6 +103,7 @@ import com.igalia.wolvic.utils.SystemUtils;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -201,6 +202,33 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
     static final int UPDATE_NATIVE_WIDGETS_DELAY = 50; // milliseconds
 
     static final String LOGTAG = SystemUtils.createLogtag(VRBrowserActivity.class);
+    private static WeakReference<VRBrowserActivity> sBeamActivity = new WeakReference<>(null);
+
+    public static void enterBeamActiveVideo(final int projection) {
+        final VRBrowserActivity activity = sBeamActivity.get();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            final NavigationBarWidget navigationBar = activity.getNavigationBar();
+            if (navigationBar != null) {
+                navigationBar.enterActiveVideoForBeam(projection);
+            }
+        });
+    }
+
+    public static void notifyBeamVideoFrameReady(final int width, final int height) {
+        final VRBrowserActivity activity = sBeamActivity.get();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            final NavigationBarWidget navigationBar = activity.getNavigationBar();
+            if (navigationBar != null) {
+                navigationBar.onBeamVideoFrameReady(width, height);
+            }
+        });
+    }
 
     // Auto Backup restricted-mode recovery (see onCreate). When the system runs the app in restricted
     // backup mode the base android.app.Application is bound instead of VRBrowserApplication; we detect that
@@ -325,6 +353,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
         mIsPresentingImmersive.observe(this, this::onPresentingImmersiveChange);
 
         super.onCreate(savedInstanceState);
+        sBeamActivity = new WeakReference<>(this);
 
         mWidgetContainer = new FrameLayout(this);
         runtime.setContainerView(mWidgetContainer);
@@ -698,6 +727,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
 
     @Override
     protected void onDestroy() {
+        if (sBeamActivity.get() == this) {
+            sBeamActivity.clear();
+        }
         ((VRBrowserApplication)getApplication()).onActivityDestroy();
         SettingsStore.getInstance(getBaseContext()).setPid(0);
         mSearchEngineWrapper.unregisterForUpdates();
